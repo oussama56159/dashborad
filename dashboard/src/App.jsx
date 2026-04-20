@@ -14,6 +14,7 @@ const FleetPage = lazy(() => import('@/pages/fleet/FleetPage'));
 const VehicleDetailPage = lazy(() => import('@/pages/fleet/VehicleDetailPage'));
 const TelemetryPage = lazy(() => import('@/pages/telemetry/TelemetryPage'));
 const CameraPage = lazy(() => import('@/pages/camera/CameraPage'));
+const PlantsPage = lazy(() => import('@/pages/plants/PlantsPage'));
 const LiveMapPage = lazy(() => import('@/pages/map/LiveMapPage'));
 const DroneSimulation3DPage = lazy(() => import('@/pages/simulation/DroneSimulation3DPage'));
 const MissionPlannerPage = lazy(() => import('@/pages/missions/MissionPlannerPage'));
@@ -81,6 +82,7 @@ export default function App() {
         <Route path="fleet/:id" element={<VehicleDetailPage />} />
         <Route path="telemetry" element={<TelemetryPage />} />
         <Route path="camera" element={<CameraPage />} />
+        <Route path="plants" element={<PlantsPage />} />
         <Route path="map" element={<LiveMapPage />} />
         <Route path="simulation-3d" element={<DroneSimulation3DPage />} />
         <Route path="missions" element={

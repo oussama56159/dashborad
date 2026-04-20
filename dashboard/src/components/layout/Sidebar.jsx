@@ -3,7 +3,7 @@ import { clsx } from 'clsx';
 import {
   LayoutDashboard, Radar, Map, Navigation, Gamepad2, Bell,
   BarChart3, Users, Settings, ChevronLeft, ChevronRight, Shield, Radio,
-  Camera, Box,
+  Camera, Box, Leaf,
 } from 'lucide-react';
 import { useUIStore } from '@/stores/uiStore';
 import { useAuthStore } from '@/stores/authStore';
@@ -14,6 +14,7 @@ const navItems = [
   { path: '/app/fleet', icon: Radar, label: 'Fleet Management', roles: null },
   { path: '/app/telemetry', icon: Radio, label: 'Telemetry', roles: null },
   { path: '/app/camera', icon: Camera, label: 'Camera', roles: null },
+  { path: '/app/plants', icon: Leaf, label: 'Plants', roles: null },
   { path: '/app/map', icon: Map, label: 'Live Map', roles: null },
   { path: '/app/simulation-3d', icon: Box, label: '3D Simulation', roles: null },
   { path: '/app/missions', icon: Navigation, label: 'Mission Planner', roles: [ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.PILOT, ROLES.OPERATOR] },

@@ -116,6 +116,16 @@ services:
       OWNER_ORG_NAME: ${OWNER_ORG_NAME:-AeroCommand HQ}
       OWNER_ORG_SLUG: ${OWNER_ORG_SLUG:-aerocommand}
 
+      # Vision models
+      VISION_MODEL_PATH_COCO: ${VISION_MODEL_PATH_COCO:-/models/coco.pt}
+      VISION_MODEL_PATH_FIRE: ${VISION_MODEL_PATH_FIRE:-/models/fire.pt}
+      VISION_MODEL_DEVICE: ${VISION_MODEL_DEVICE:-cpu}
+      VISION_MODEL_CONFIDENCE: ${VISION_MODEL_CONFIDENCE:-0.25}
+
+      # Plant.id (dashboard-triggered plant analysis)
+      PLANT_ID_API_URL: ${PLANT_ID_API_URL:-}
+      PLANT_ID_API_KEY: ${PLANT_ID_API_KEY:-}
+
       # Password recovery request email (server-side SMTP)
       SUPPORT_EMAIL: ${SUPPORT_EMAIL}
       SMTP_HOST: ${SMTP_HOST}
@@ -127,6 +137,8 @@ services:
       SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
     ports:
       - "8000:8000"
+    volumes:
+      - ./models:/models:ro
     depends_on:
       postgres: { condition: service_healthy }
       mongo:    { condition: service_healthy }

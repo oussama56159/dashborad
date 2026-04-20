@@ -37,6 +37,7 @@ PUBLIC_PATHS = frozenset({
 })
 
 PUBLIC_PREFIXES = ("/api/v1/auth/oauth",)
+VISION_SERVICE_PATHS = frozenset({"/api/v1/vision/uploads", "/api/v1/vision/inspect"})
 
 
 class JWTAuthMiddleware(BaseHTTPMiddleware):
@@ -44,10 +45,55 @@ class JWTAuthMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
+        settings = get_base_settings()
 
         # Allow CORS preflight to pass through to CORSMiddleware
         if request.method == "OPTIONS":
             return await call_next(request)
+
+        if path in VISION_SERVICE_PATHS:
+            auth_header = request.headers.get("Authorization", "")
+            upload_token = request.headers.get("X-Vision-Upload-Token") or request.headers.get("X-Upload-Token")
+
+            if auth_header.startswith("Bearer "):
+                # Let the standard JWT path below validate the request.
+                pass
+            elif upload_token:
+                if not settings.VISION_UPLOAD_TOKEN:
+                    if not settings.DEBUG:
+                        return JSONResponse(status_code=401, content={"detail": "Vision upload token is not configured"})
+                elif upload_token != settings.VISION_UPLOAD_TOKEN:
+                    return JSONResponse(status_code=401, content={"detail": "Invalid vision upload token"})
+
+                org_id_raw = request.query_params.get("org_id") or request.headers.get("X-Org-Id")
+                if not org_id_raw:
+                    return JSONResponse(status_code=401, content={"detail": "Organization context is required"})
+                try:
+                    org_id = UUID(str(org_id_raw))
+                except ValueError:
+                    return JSONResponse(status_code=400, content={"detail": "Invalid organization context"})
+
+                # Validate org is active/not expired to prevent cross-tenant use of a shared token.
+                try:
+                    db = await get_direct_postgres_session()
+                    async with db as session:
+                        org = (
+                            await session.execute(select(Organization).where(Organization.id == org_id))
+                        ).scalar_one_or_none()
+                        if not org:
+                            return JSONResponse(status_code=401, content={"detail": "Organization not found"})
+                        if not org.is_active:
+                            return JSONResponse(status_code=401, content={"detail": "Organization is inactive"})
+                        if org.expires_at and org.expires_at <= datetime.now(timezone.utc):
+                            return JSONResponse(status_code=401, content={"detail": "Organization is expired"})
+                except Exception:
+                    return JSONResponse(status_code=401, content={"detail": "Unable to validate organization"})
+
+                request.state.service_auth = "vision_upload"
+                request.state.org_id = str(org_id)
+                return await call_next(request)
+            elif not settings.DEBUG:
+                return JSONResponse(status_code=401, content={"detail": "Missing authentication token"})
 
         # Skip auth for public routes
         if path in PUBLIC_PATHS or any(path.startswith(p) for p in PUBLIC_PREFIXES):
@@ -63,8 +109,6 @@ class JWTAuthMiddleware(BaseHTTPMiddleware):
             return JSONResponse(status_code=401, content={"detail": "Missing authentication token"})
 
         token = auth_header[7:]
-        settings = get_base_settings()
-
         try:
             payload = jwt.decode(
                 token,

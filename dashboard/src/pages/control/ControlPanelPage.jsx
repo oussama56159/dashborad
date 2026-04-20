@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ShieldCheck, ShieldOff, Plane, ArrowDownToLine, RotateCcw, OctagonX,
+  ShieldCheck, ShieldOff, Plane, ArrowDownToLine, RotateCcw, OctagonX, Crosshair,
   Gauge, Radio, Gamepad2, AlertTriangle, ChevronDown,
 } from 'lucide-react';
 import Card, { CardHeader, CardTitle, CardContent } from '@/components/ui/Card';
@@ -215,6 +215,14 @@ export default function ControlPanelPage() {
                   disabled={!isConnected}
                   disabledReason={disabledReason}
                   onAction={() => handleSend(COMMANDS.LAND)}
+                />
+                <ControlActionButton
+                  actionId="control.command.precision_land"
+                  icon={Crosshair}
+                  label="PRECISION"
+                  disabled={!isConnected}
+                  disabledReason={disabledReason}
+                  onAction={() => handleSend(COMMANDS.PRECISION_LAND)}
                 />
                 <ControlActionButton
                   actionId="control.command.hold"

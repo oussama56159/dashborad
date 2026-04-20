@@ -30,7 +30,7 @@ from .models import CommandRecord
 logger = logging.getLogger(__name__)
 
 # Commands that require armed state
-REQUIRES_ARMED = {CommandType.TAKEOFF, CommandType.LAND, CommandType.RTL, CommandType.GOTO}
+REQUIRES_ARMED = {CommandType.TAKEOFF, CommandType.LAND, CommandType.PRECISION_LAND, CommandType.RTL, CommandType.GOTO}
 
 # Commands restricted to specific roles
 CRITICAL_COMMANDS = {CommandType.EMERGENCY_STOP, CommandType.REBOOT}

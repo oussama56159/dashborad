@@ -23,6 +23,7 @@ class CommandType(str, enum.Enum):
     DISARM = "disarm"
     TAKEOFF = "takeoff"
     LAND = "land"
+    PRECISION_LAND = "precision_land"
     RTL = "rtl"
     HOLD = "hold"
     EMERGENCY_STOP = "emergency_stop"
@@ -110,6 +111,7 @@ class MAVLinkCommand(BaseModel):
         "disarm": 400,
         "takeoff": 22,        # MAV_CMD_NAV_TAKEOFF
         "land": 21,           # MAV_CMD_NAV_LAND
+        "precision_land": 21, # MAV_CMD_NAV_LAND (precision handled by edge agent)
         "rtl": 20,            # MAV_CMD_NAV_RETURN_TO_LAUNCH
         "hold": 17,           # MAV_CMD_NAV_LOITER_UNLIM
         "emergency_stop": 400,

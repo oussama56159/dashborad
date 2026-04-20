@@ -146,7 +146,7 @@ docker compose up -d --build
 
 ### Option B: Without Docker
 
-**Prerequisites:** Python 3.11+, Node 20+, PostgreSQL, MongoDB, Redis, and EMQX running locally
+**Prerequisites:** Python 3.11 (or 3.12), Node 20+, PostgreSQL, MongoDB, Redis, and EMQX running locally
 
 **Backend:**
 
@@ -157,6 +157,14 @@ pip install fastapi[standard] uvicorn[standard] sqlalchemy[asyncio] asyncpg alem
   pydantic pydantic-settings python-jose[cryptography] passlib[bcrypt] motor redis[hiredis] \
   aiomqtt httpx python-multipart orjson
 uvicorn backend.services.gateway.main:app --reload --port 8000
+```
+
+Optional (Plant.id external plant health analysis):
+
+```bash
+export PLANT_ID_API_URL="https://api.plant.id/v2/identify"
+export PLANT_ID_API_KEY="YOUR_PLANT_ID_KEY"
+export PLANT_ID_TIMEOUT_S="20"
 ```
 
 **Dashboard:**

@@ -10,6 +10,7 @@ import { useTelemetryStore } from '@/stores/telemetryStore';
 import { useUIStore } from '@/stores/uiStore';
 import { useMissionStore } from '@/stores/missionStore';
 import { COMMANDS } from '@/config/constants';
+import { formatMissionType } from '@/lib/missionTypes';
 import { useMissionStream } from '@/lib/websocket/useMissionStream';
 
 function TelemetryGauge({ icon: Icon, label, value, unit, color = 'blue' }) {
@@ -175,7 +176,7 @@ export default function VehicleDetailPage() {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm font-semibold text-slate-100">{activeMission.name}</p>
-                  <p className="text-xs text-slate-500">{activeMission.type} • {activeMission.waypoints?.length || 0} waypoints</p>
+                  <p className="text-xs text-slate-500">{formatMissionType(activeMission.type)} • {activeMission.waypoints?.length || 0} waypoints</p>
                 </div>
                 <Badge status={activeMission.status} dot />
               </div>

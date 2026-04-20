@@ -29,6 +29,7 @@ async def start_telemetry_listener() -> None:
             return
 
         # aerocommand/{org_id}/telemetry/{vehicle_id}/{sub}
+        org_id = parts[1]
         domain = parts[2]
         if domain != "telemetry":
             return
@@ -38,9 +39,9 @@ async def start_telemetry_listener() -> None:
 
         try:
             if sub == "raw":
-                await process_telemetry(vehicle_id, payload)
+                await process_telemetry(org_id, vehicle_id, payload)
             elif sub == "heartbeat":
-                await process_heartbeat(vehicle_id, payload)
+                await process_heartbeat(org_id, vehicle_id, payload)
         except Exception as exc:
             logger.error("Telemetry MQTT handler failed for %s: %s", topic, exc)
 

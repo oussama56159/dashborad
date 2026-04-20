@@ -85,6 +85,7 @@ export const COMMANDS = {
   DISARM: 'disarm',
   TAKEOFF: 'takeoff',
   LAND: 'land',
+  PRECISION_LAND: 'precision_land',
   RTL: 'rtl',
   HOLD: 'hold',
   SET_MODE: 'set_mode',

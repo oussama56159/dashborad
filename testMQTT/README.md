@@ -104,7 +104,7 @@ Common:
 - `MQTT_PORT` (default: `1883`)
 - `MQTT_USERNAME`, `MQTT_PASSWORD`
 
-If you are running the repo's Docker Compose stack with host-port overrides in the repo root `.env`, make sure `MQTT_PORT` matches `EMQX_MQTT_HOST_PORT`.
+If you are running the repo's Docker Compose stack, use `MQTT_PORT=1883`. The MQTT broker host port is fixed at `1883` in the compose files.
 
 Drone:
 - `DRONE_CLIENT_ID` (default: `drone001`)

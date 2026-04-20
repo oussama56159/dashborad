@@ -35,11 +35,21 @@ RUN pip install --no-cache-dir \
     python-multipart \
     orjson
 
+# Install Ultralytics with CPU-only PyTorch wheels to avoid pulling large CUDA/NVIDIA deps.
+RUN pip install --no-cache-dir \
+    --index-url https://download.pytorch.org/whl/cpu \
+    --extra-index-url https://pypi.org/simple \
+    ultralytics
+
+# OpenCV is required for continuous live detections (cv2.VideoCapture).
+RUN pip install --no-cache-dir opencv-python-headless
+
 # ─── Stage 2: Production ───
 FROM base AS production
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libpq5 curl \
+    libpq5 curl \
+    libglib2.0-0 libgl1 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user
@@ -50,6 +60,15 @@ COPY --from=deps /usr/local/bin /usr/local/bin
 
 COPY . /app/backend
 ENV PYTHONPATH=/app
+ENV YOLO_CONFIG_DIR=/tmp
+ENV VISION_STORAGE_DIR=/data/vision_media
+
+# Writable runtime storage (vision media, model caches).
+RUN mkdir -p /data/vision_media \
+    && chown -R aerocommand:aerocommand /data
+
+# Default to a writable working directory for runtime downloads/caches.
+WORKDIR /tmp
 
 USER aerocommand
 

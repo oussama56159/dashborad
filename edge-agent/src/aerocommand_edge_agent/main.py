@@ -2,25 +2,95 @@ from __future__ import annotations
 
 import asyncio
 import math
+import socket
 from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 import orjson
 from pymavlink import mavutil
 
 from backend.shared.schemas.mission import MissionDownloadRequestEvent, MissionUploadEvent
-from backend.shared.schemas.command import CommandAck, CommandStatus, MAVLinkCommand
+from backend.shared.schemas.command import CommandAck, CommandStatus, CommandType, MAVLinkCommand
 
 from .config import EdgeAgentSettings, get_settings
+from .camera_stream_server import CameraStreamConfig, start_camera_stream_server
 from .mavlink_reader import MavlinkReader
 from .mission_downloader import download_mission_from_autopilot
 from .mission_uploader import upload_mission_event_to_autopilot
+from .plant_capture import run_plant_capture_loop
+from .precision_landing import PrecisionLandingController
 from .mqtt_bridge import MqttBridge
+from .vision_uploader import run_capture_upload_loop
 from .telemetry_state import TelemetryState
 
 
 def _deg(rad: float) -> float:
     return rad * 180.0 / math.pi
+
+
+def _default_callsign_from_vehicle_id(vehicle_id: str) -> str:
+    s = (vehicle_id or "").strip()
+    if len(s) >= 8:
+        return s[:8]
+    return s or "vehicle"
+
+
+def _guess_local_ip(remote_host: str, remote_port: int) -> str | None:
+    """Best-effort local IP discovery for LAN-advertised URLs."""
+    try:
+        infos = socket.getaddrinfo(remote_host, remote_port, type=socket.SOCK_DGRAM)
+    except Exception:
+        infos = []
+
+    for family, socktype, proto, _canon, sockaddr in infos:
+        try:
+            s = socket.socket(family, socktype, proto)
+            try:
+                s.connect(sockaddr)
+                ip = s.getsockname()[0]
+            finally:
+                s.close()
+            if isinstance(ip, str) and ip.strip():
+                return ip.strip()
+        except Exception:
+            continue
+    return None
+
+
+def _maybe_add_token(url: str, token: str | None) -> str:
+    if not (isinstance(token, str) and token.strip()):
+        return url
+
+    parts = urlsplit(url)
+    query_pairs = dict(parse_qsl(parts.query or "", keep_blank_values=True))
+    query_pairs.setdefault("token", token.strip())
+    query = urlencode(query_pairs)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+
+
+def _build_camera_stream_url(settings: EdgeAgentSettings, *, callsign: str) -> str | None:
+    if not settings.CAMERA_STREAM_ENABLED:
+        return None
+
+    if isinstance(settings.CAMERA_STREAM_PUBLIC_URL, str) and settings.CAMERA_STREAM_PUBLIC_URL.strip():
+        return _maybe_add_token(settings.CAMERA_STREAM_PUBLIC_URL.strip(), settings.CAMERA_STREAM_TOKEN)
+
+    host = str(settings.CAMERA_STREAM_HOST or "").strip() or "0.0.0.0"
+    if host in {"0.0.0.0", "::", "127.0.0.1", "localhost"}:
+        ip = _guess_local_ip(settings.MQTT_HOST, int(settings.MQTT_PORT))
+        host = ip or f"{callsign}.local"
+
+    # IPv6 URLs need brackets.
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+
+    path = (settings.CAMERA_STREAM_PATH or "/mjpeg").strip() or "/mjpeg"
+    if not path.startswith("/"):
+        path = "/" + path
+
+    url = f"http://{host}:{int(settings.CAMERA_STREAM_PORT)}{path}"
+    return _maybe_add_token(url, settings.CAMERA_STREAM_TOKEN)
 
 
 def _command_status_from_mav_result(result: int) -> CommandStatus:
@@ -60,9 +130,13 @@ async def _mavlink_loop(reader: MavlinkReader, state: TelemetryState, settings: 
     while True:
         msg = await queue.get()
 
+        now_monotonic = loop.time()
+        state.last_mavlink_at = now_monotonic
+
         reader.notify(msg)
 
         if msg.name == "HEARTBEAT":
+            state.last_heartbeat_at = now_monotonic
             base_mode = int(msg.data.get("base_mode", 0))
             armed = bool(base_mode & 0b10000000)  # MAV_MODE_FLAG_SAFETY_ARMED
             state.system.armed = armed
@@ -270,6 +344,26 @@ async def _gcs_heartbeat_loop(reader: MavlinkReader, hz: float) -> None:
 async def _run() -> None:
     settings = get_settings()
 
+    callsign = (settings.CALLSIGN or "").strip() or (socket.gethostname() or "").strip() or _default_callsign_from_vehicle_id(settings.VEHICLE_ID)
+
+    _camera_stream_server = start_camera_stream_server(
+        CameraStreamConfig(
+            enabled=bool(settings.CAMERA_STREAM_ENABLED),
+            host=str(settings.CAMERA_STREAM_HOST),
+            port=int(settings.CAMERA_STREAM_PORT),
+            path=str(settings.CAMERA_STREAM_PATH),
+            camera_index=int(settings.CAMERA_STREAM_CAMERA_INDEX),
+            camera_url=settings.CAMERA_STREAM_CAMERA_URL,
+            frame_width=int(settings.CAMERA_STREAM_FRAME_WIDTH),
+            frame_height=int(settings.CAMERA_STREAM_FRAME_HEIGHT),
+            fps=float(settings.CAMERA_STREAM_FPS),
+            jpeg_quality=int(settings.CAMERA_STREAM_JPEG_QUALITY),
+            token=settings.CAMERA_STREAM_TOKEN,
+        )
+    )
+
+    stream_url = _build_camera_stream_url(settings, callsign=callsign) if _camera_stream_server is not None else None
+
     reader = MavlinkReader(settings.MAVLINK_CONNECTION, settings.MAVLINK_BAUD, settings.MAVLINK_SOURCE_SYSTEM)
     reader.connect()
 
@@ -288,6 +382,8 @@ async def _run() -> None:
     bridge = MqttBridge(
         org_id=settings.ORG_ID,
         vehicle_id=settings.VEHICLE_ID,
+        callsign=callsign,
+        stream_url=stream_url,
         host=settings.MQTT_HOST,
         port=settings.MQTT_PORT,
         username=settings.MQTT_USERNAME,
@@ -299,10 +395,88 @@ async def _run() -> None:
 
     telemetry_interval_s = 1.0 / settings.TELEMETRY_HZ
     heartbeat_interval_s = 1.0 / settings.HEARTBEAT_HZ
+    precision_landing_task: asyncio.Task | None = None
+    mission_waypoints_by_seq: dict[int, object] = {}
+    emergency_active = False
+    last_auto_land_seq: int | None = None
+
+    async def _cancel_precision_landing() -> None:
+        nonlocal precision_landing_task
+        if precision_landing_task is None or precision_landing_task.done():
+            precision_landing_task = None
+            return
+
+        precision_landing_task.cancel()
+        try:
+            await precision_landing_task
+        except asyncio.CancelledError:
+            pass
+        finally:
+            precision_landing_task = None
+
+    async def _push_system_alert(message: str) -> None:
+        alert = {
+            "id": str(uuid4()),
+            "vehicle_id": settings.VEHICLE_ID,
+            "severity": "critical",
+            "message": message,
+            "timestamp": datetime.now(tz=timezone.utc).isoformat(),
+            "category": "safety",
+            "source": "edge-agent",
+        }
+        try:
+            system_alert_queue.put_nowait(alert)
+        except Exception:
+            pass
+
+    async def _send_emergency_land(reason: str) -> None:
+        nonlocal emergency_active
+        if emergency_active:
+            return
+        emergency_active = True
+        await _cancel_precision_landing()
+        await _push_system_alert(f"Emergency landing triggered: {reason}")
+
+        # Best-effort: cancel any active mission by switching to a landing mode.
+        try:
+            reader.master.set_mode("LAND")
+        except Exception:
+            pass
+
+        # Best-effort: clear all mission items so the autopilot won't resume the mission.
+        try:
+            reader.master.mav.mission_clear_all_send(
+                int(getattr(reader.master, "target_system", 1) or 1),
+                int(getattr(reader.master, "target_component", 1) or 1),
+            )
+        except Exception:
+            pass
+
+        try:
+            reader.master.mav.command_long_send(
+                int(getattr(reader.master, "target_system", 1) or 1),
+                int(getattr(reader.master, "target_component", 1) or 1),
+                mavutil.mavlink.MAV_CMD_NAV_LAND,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            )
+        except Exception:
+            pass
 
     async def on_mission_upload(payload: bytes, publish_json) -> None:
+        nonlocal mission_waypoints_by_seq
         data = orjson.loads(payload)
         event = MissionUploadEvent.model_validate(data)
+        try:
+            mission_waypoints_by_seq = {int(w.seq): w for w in (event.mission.waypoints or [])}
+        except Exception:
+            mission_waypoints_by_seq = {}
         await upload_mission_event_to_autopilot(reader=reader, event=event, publish_json=publish_json)
 
     async def on_mission_download_request(payload: bytes, publish_json) -> None:
@@ -316,7 +490,11 @@ async def _run() -> None:
 
     async def on_command_request(payload: bytes, publish_json) -> None:
         """Handle command requests from cloud by sending MAVLink COMMAND_LONG to the autopilot."""
+        nonlocal precision_landing_task
+        nonlocal emergency_active
+
         data = orjson.loads(payload)
+        command_name = str(data.get("command") or "").strip()
 
         command_id = str(data.get("command_id") or "unknown")
         timeout_s = float(data.get("timeout") or 10)
@@ -337,6 +515,65 @@ async def _run() -> None:
         )
 
         mavlink_payload = data.get("mavlink")
+
+        def _extract_land_target(cmd: MAVLinkCommand) -> tuple[float, float, float] | None:
+            try:
+                lat = float(cmd.param5 or 0.0)
+                lng = float(cmd.param6 or 0.0)
+                alt = float(cmd.param7 or 0.0)
+            except Exception:
+                return None
+            if lat == 0.0 and lng == 0.0 and alt == 0.0:
+                return None
+            if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+                return None
+            return lat, lng, alt
+
+        parsed_cmd: MAVLinkCommand | None = None
+        if isinstance(mavlink_payload, dict):
+            try:
+                parsed_cmd = MAVLinkCommand.model_validate(mavlink_payload)
+            except Exception:
+                parsed_cmd = None
+
+        if command_name == CommandType.EMERGENCY_STOP.value:
+            await _send_emergency_land("Emergency stop requested")
+            await publish_json(
+                bridge.command_ack_topic,
+                CommandAck(
+                    command_id=command_id,
+                    vehicle_id=settings.VEHICLE_ID,
+                    status=CommandStatus.COMPLETED,
+                    result_code=0,
+                    message="Emergency LAND sent",
+                    timestamp=datetime.now(tz=timezone.utc),
+                ).model_dump(mode="json"),
+            )
+            return
+
+        if command_name in {CommandType.PRECISION_LAND.value, CommandType.LAND.value}:
+            if emergency_active:
+                await _send_emergency_land("Emergency override active")
+                return
+            await _cancel_precision_landing()
+
+            land_target = _extract_land_target(parsed_cmd) if parsed_cmd is not None else None
+
+            controller = PrecisionLandingController(
+                reader=reader,
+                telemetry_state=telemetry_state,
+                settings=settings,
+                command_id=command_id,
+                land_target=land_target,
+                publish_json=publish_json,
+                ack_topic=bridge.command_ack_topic,
+            )
+            precision_landing_task = asyncio.create_task(controller.run())
+            return
+
+        if command_name in {CommandType.RTL.value}:
+            await _cancel_precision_landing()
+
         if not isinstance(mavlink_payload, dict):
             await publish_json(
                 bridge.command_ack_topic,
@@ -351,7 +588,7 @@ async def _run() -> None:
             )
             return
 
-        cmd = MAVLinkCommand.model_validate(mavlink_payload)
+        cmd = parsed_cmd or MAVLinkCommand.model_validate(mavlink_payload)
 
         # Prefer the autopilot IDs learned from heartbeat.
         target_system = int(getattr(reader.master, "target_system", 0) or 0) or int(cmd.target_system or 1)
@@ -405,9 +642,118 @@ async def _run() -> None:
                 ).model_dump(mode="json"),
             )
 
+    async def _mission_item_reached_loop() -> None:
+        nonlocal precision_landing_task
+        nonlocal last_auto_land_seq
+
+        async def _noop_publish(_topic: str, _payload: dict) -> None:
+            return
+
+        while True:
+            try:
+                msg = await reader.wait_for(("MISSION_CURRENT", "MISSION_ITEM_REACHED"), timeout_s=3600.0)
+            except asyncio.TimeoutError:
+                continue
+
+            if emergency_active:
+                continue
+
+            try:
+                seq = int(msg.data.get("seq"))
+            except Exception:
+                continue
+
+            if last_auto_land_seq == seq:
+                continue
+
+            wp = mission_waypoints_by_seq.get(seq)
+            if wp is None:
+                continue
+
+            try:
+                cmd = getattr(wp, "command", None)
+                cmd_value = cmd.value if hasattr(cmd, "value") else str(cmd)
+            except Exception:
+                cmd_value = ""
+
+            if cmd_value != "NAV_LAND":
+                continue
+
+            last_auto_land_seq = seq
+
+            try:
+                lat = float(getattr(wp, "lat", 0.0) or 0.0)
+                lng = float(getattr(wp, "lng", 0.0) or 0.0)
+                alt = float(getattr(wp, "alt", 0.0) or 0.0)
+                land_target = (lat, lng, alt)
+            except Exception:
+                land_target = None
+
+            await _cancel_precision_landing()
+            controller = PrecisionLandingController(
+                reader=reader,
+                telemetry_state=telemetry_state,
+                settings=settings,
+                command_id=f"auto-mission-land-{uuid4()}",
+                land_target=land_target,
+                publish_json=_noop_publish,
+                ack_topic=bridge.command_ack_topic,
+            )
+            precision_landing_task = asyncio.create_task(controller.run())
+
+    async def _emergency_monitor_loop() -> None:
+        nonlocal emergency_active
+        instability_started_at: float | None = None
+        while True:
+            if emergency_active and not telemetry_state.system.armed:
+                emergency_active = False
+                instability_started_at = None
+
+            if not settings.EMERGENCY_LANDING_ENABLED:
+                await asyncio.sleep(1.0)
+                continue
+
+            if telemetry_state.system.armed and not emergency_active:
+                now = asyncio.get_running_loop().time()
+
+                last_hb = telemetry_state.last_heartbeat_at
+                if last_hb is not None and (now - float(last_hb)) >= float(settings.EMERGENCY_COMMS_LOSS_TIMEOUT_S):
+                    await _send_emergency_land(f"Communication loss (no heartbeat for {now - float(last_hb):.1f}s)")
+
+                roll = abs(float(telemetry_state.attitude.roll or 0.0))
+                pitch = abs(float(telemetry_state.attitude.pitch or 0.0))
+                unstable = roll >= float(settings.EMERGENCY_INSTABILITY_ROLL_DEG) or pitch >= float(settings.EMERGENCY_INSTABILITY_PITCH_DEG)
+                if unstable:
+                    if instability_started_at is None:
+                        instability_started_at = now
+                    elif (now - instability_started_at) >= float(settings.EMERGENCY_INSTABILITY_DURATION_S):
+                        await _send_emergency_land(f"Instability detected (roll={roll:.0f}°, pitch={pitch:.0f}°)")
+                else:
+                    instability_started_at = None
+
+                sys_status = int(telemetry_state.system.system_status or 0)
+                if sys_status >= 5:
+                    await _send_emergency_land("Autopilot reported critical state")
+
+                remaining = float(telemetry_state.battery.remaining or 0.0)
+                if remaining > 0 and remaining <= float(settings.EMERGENCY_BATTERY_REMAINING_PCT):
+                    await _send_emergency_land(f"Low battery ({remaining:.0f}%)")
+
+                v_empty = settings.BATTERY_VOLTAGE_EMPTY
+                if isinstance(v_empty, (int, float)):
+                    voltage = float(telemetry_state.battery.voltage or 0.0)
+                    if voltage > 0.0 and voltage <= float(v_empty) + 0.05:
+                        await _send_emergency_land(f"Low battery voltage ({voltage:.2f}V)")
+
+            await asyncio.sleep(1.0)
+
     await asyncio.gather(
         _mavlink_loop(reader, telemetry_state, settings),
         _gcs_heartbeat_loop(reader, max(1.0, settings.HEARTBEAT_HZ)),
+        _mission_item_reached_loop(),
+        _emergency_monitor_loop(),
+        run_plant_capture_loop(settings),
+        run_capture_upload_loop(settings, telemetry_state),
         bridge.run(
             telemetry_state=telemetry_state,
             telemetry_interval_s=telemetry_interval_s,

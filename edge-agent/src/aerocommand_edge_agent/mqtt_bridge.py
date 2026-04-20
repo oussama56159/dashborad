@@ -18,6 +18,8 @@ class MqttBridge:
         *,
         org_id: str,
         vehicle_id: str,
+        callsign: str | None = None,
+        stream_url: str | None = None,
         host: str,
         port: int,
         username: str | None,
@@ -28,6 +30,8 @@ class MqttBridge:
     ) -> None:
         self.org_id = org_id
         self.vehicle_id = vehicle_id
+        self.callsign = callsign
+        self.stream_url = stream_url
         self.host = host
         self.port = port
         self.username = username
@@ -84,13 +88,17 @@ class MqttBridge:
 
             async def publish_heartbeat() -> None:
                 while True:
-                    payload = orjson.dumps(
-                        {
-                            "vehicle_id": self.vehicle_id,
-                            "ts": datetime.now(tz=timezone.utc).isoformat(),
-                            "seq": telemetry_state.seq,
-                        }
-                    )
+                    hb: dict = {
+                        "vehicle_id": self.vehicle_id,
+                        "ts": datetime.now(tz=timezone.utc).isoformat(),
+                        "seq": telemetry_state.seq,
+                    }
+                    if isinstance(self.callsign, str) and self.callsign.strip():
+                        hb["callsign"] = self.callsign.strip()
+                    if isinstance(self.stream_url, str) and self.stream_url.strip():
+                        hb["stream_url"] = self.stream_url.strip()
+
+                    payload = orjson.dumps(hb)
                     await client.publish(self.heartbeat_topic, payload, qos=self.qos)
                     await asyncio.sleep(heartbeat_interval_s)
 

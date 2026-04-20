@@ -63,7 +63,7 @@ services:
       EMQX_DASHBOARD__DEFAULT_USERNAME: admin
       EMQX_DASHBOARD__DEFAULT_PASSWORD: aerocommand_emqx_admin
     ports:
-      - "${EMQX_MQTT_HOST_PORT:-1883}:1883"     # MQTT TCP
+      - "1883:1883"     # MQTT TCP
       - "${EMQX_WS_HOST_PORT:-8083}:8083"       # MQTT WebSocket
       - "${EMQX_DASHBOARD_HOST_PORT:-18083}:18083" # EMQX Dashboard
     volumes:
@@ -113,6 +113,21 @@ services:
       # Optional: allow Vercel preview deployments too
       # CORS_ORIGIN_REGEX: 'https://.*\\.vercel\\.app'
 
+      # Vision models (optional)
+      # - Use COCO YOLO for person/animal geofence alerts
+      # - Use fire/smoke YOLO for fire alerts
+      # COCO model (detects cows/horses/people, etc.)
+      # - Option A (offline/controlled): set VISION_MODEL_PATH_COCO=/models/coco.pt and put the weights in ./models/coco.pt
+      # - Option B (dev convenience): default to "yolov8n.pt" (Ultralytics will download on first run if the container has internet access)
+      VISION_MODEL_PATH_COCO: ${VISION_MODEL_PATH_COCO:-yolov8n.pt}
+      VISION_MODEL_PATH_FIRE: ${VISION_MODEL_PATH_FIRE:-/models/fire.pt}
+      VISION_MODEL_DEVICE: ${VISION_MODEL_DEVICE:-cpu}
+      VISION_MODEL_CONFIDENCE: ${VISION_MODEL_CONFIDENCE:-0.25}
+
+      # Plant.id (optional; used during dashboard-triggered analysis for plant images)
+      PLANT_ID_API_URL: ${PLANT_ID_API_URL:-}
+      PLANT_ID_API_KEY: ${PLANT_ID_API_KEY:-}
+
       # Password recovery request email (server-side SMTP)
       SUPPORT_EMAIL: ${SUPPORT_EMAIL:-touati.oussama@esprit.tn}
       SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
@@ -126,6 +141,7 @@ services:
       - "8000:8000"
     volumes:
       - ./backend:/app/backend
+      - ./models:/models:ro
     depends_on:
       postgres:
         condition: service_healthy

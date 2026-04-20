@@ -18,6 +18,10 @@ class TelemetryState:
     vehicle_id: str
     seq: int = 0
 
+    # Monotonic timestamps (seconds) updated by the MAVLink loop.
+    last_mavlink_at: float | None = None
+    last_heartbeat_at: float | None = None
+
     attitude: AttitudeData = field(default_factory=lambda: AttitudeData(roll=0, pitch=0, yaw=0))
     gps: GPSData = field(
         default_factory=lambda: GPSData(lat=0, lng=0, alt=0, relative_alt=0, fix_type=0, satellites_visible=0)

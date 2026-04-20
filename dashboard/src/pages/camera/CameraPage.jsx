@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ExternalLink, Save, Trash2 } from 'lucide-react';
 import Card, { CardHeader, CardTitle, CardContent } from '@/components/ui/Card';
 import Button from '@/components/ui/Button';
 import Input from '@/components/ui/Input';
 import StatusIndicator from '@/components/ui/StatusIndicator';
+import { visionAPI } from '@/lib/api/endpoints';
 import { useFleetStore } from '@/stores/fleetStore';
 import { useTelemetryStore } from '@/stores/telemetryStore';
 
@@ -73,15 +74,151 @@ export default function CameraPage() {
   const [draftUrls, setDraftUrls] = useState({});
   const [loadKey, setLoadKey] = useState(0);
 
+  const selectedVehicle = useMemo(() => {
+    if (!selectedId) return null;
+    return vehicles.find((v) => v.id === selectedId) || null;
+  }, [vehicles, selectedId]);
+
   const streamUrl = useMemo(() => {
     if (!selectedId) return '';
     const draft = draftUrls[selectedId];
     if (typeof draft === 'string') return draft;
+    const server = typeof selectedVehicle?.stream_url === 'string' ? selectedVehicle.stream_url : '';
+    if (server) return server;
     const saved = savedUrls?.[selectedId];
-    return typeof saved === 'string' ? saved : '';
-  }, [selectedId, draftUrls, savedUrls]);
+    if (typeof saved === 'string') return saved;
+    return '';
+  }, [selectedId, draftUrls, savedUrls, selectedVehicle]);
 
   const viewerKind = useMemo(() => getViewerKind(streamUrl), [streamUrl]);
+
+  const mediaRef = useRef(null);
+  const overlayCanvasRef = useRef(null);
+
+  const [aiDetections, setAiDetections] = useState([]);
+  const [aiError, setAiError] = useState(null);
+  const [aiSubject, setAiSubject] = useState('all');
+
+  const redrawOverlay = useCallback(() => {
+    const canvas = overlayCanvasRef.current;
+    const media = mediaRef.current;
+    if (!canvas || !media) return;
+
+    const rect = media.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    canvas.style.width = `${rect.width}px`;
+    canvas.style.height = `${rect.height}px`;
+    canvas.width = Math.max(1, Math.round(rect.width * dpr));
+    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+
+    // Draw in CSS pixels.
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, rect.width, rect.height);
+
+    const isImg = media.tagName === 'IMG';
+    const naturalW = isImg ? media.naturalWidth : media.videoWidth;
+    const naturalH = isImg ? media.naturalHeight : media.videoHeight;
+    if (!naturalW || !naturalH) return;
+
+    // Account for object-contain letterboxing.
+    const scale = Math.min(rect.width / naturalW, rect.height / naturalH);
+    const contentW = naturalW * scale;
+    const contentH = naturalH * scale;
+    const offsetX = (rect.width - contentW) / 2;
+    const offsetY = (rect.height - contentH) / 2;
+
+    ctx.lineWidth = 2;
+    ctx.font = '12px ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial';
+
+    for (const det of aiDetections) {
+      const bbox = det?.bbox;
+      if (!bbox) continue;
+
+      const x = offsetX + bbox.x * scale;
+      const y = offsetY + bbox.y * scale;
+      const w = bbox.width * scale;
+      const h = bbox.height * scale;
+
+      const label = String(det?.label || '').trim();
+      const conf = typeof det?.confidence === 'number' ? det.confidence : null;
+      const caption = label ? `${label}${conf === null ? '' : ` ${(conf * 100).toFixed(0)}%`}` : '';
+
+      ctx.strokeStyle = 'rgba(34, 197, 94, 0.95)';
+      ctx.strokeRect(x, y, w, h);
+
+      if (caption) {
+        const padX = 4;
+        const padY = 2;
+        const textW = ctx.measureText(caption).width;
+        const textH = 14;
+        const tx = Math.max(0, Math.min(rect.width - (textW + padX * 2), x));
+        const ty = Math.max(0, y - (textH + 4));
+
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+        ctx.fillRect(tx, ty, textW + padX * 2, textH);
+
+        ctx.fillStyle = 'rgba(34, 197, 94, 0.95)';
+        ctx.fillText(caption, tx + padX, ty + textH - padY);
+      }
+    }
+  }, [aiDetections]);
+
+  useEffect(() => {
+    redrawOverlay();
+  }, [redrawOverlay, viewerKind, loadKey, selectedId]);
+
+  useEffect(() => {
+    function handleResize() {
+      redrawOverlay();
+    }
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [redrawOverlay]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+    let intervalId = null;
+
+    async function poll() {
+      if (cancelled || inFlight) return;
+      if (!selectedId || !streamUrl) return;
+
+      inFlight = true;
+      try {
+        const { data } = await visionAPI.liveDetections(selectedId, { subject_type: aiSubject });
+        if (cancelled) return;
+        setAiError(null);
+        setAiDetections(Array.isArray(data?.detections) ? data.detections : []);
+      } catch (err) {
+        if (cancelled) return;
+        const msg = err?.response?.data?.detail || err?.message || 'AI overlay unavailable';
+        setAiError(String(msg));
+        setAiDetections([]);
+      } finally {
+        inFlight = false;
+      }
+    }
+
+    if (!selectedId || !streamUrl) {
+      setAiError(null);
+      setAiDetections([]);
+      return undefined;
+    }
+
+    poll();
+    intervalId = window.setInterval(poll, 1000);
+
+    return () => {
+      cancelled = true;
+      if (intervalId) window.clearInterval(intervalId);
+    };
+  }, [selectedId, streamUrl, aiSubject]);
 
   const liveValues = useMemo(() => {
     if (!t) return [];
@@ -106,7 +243,6 @@ export default function CameraPage() {
     ];
   }, [t]);
 
-  const selectedVehicle = vehicles.find((v) => v.id === selectedId);
 
   return (
     <div className="space-y-6">
@@ -168,23 +304,51 @@ export default function CameraPage() {
                   Set a browser-playable URL (MJPEG over HTTP works well; RTSP needs a proxy/transcoder).
                 </div>
               </div>
-            ) : viewerKind === 'video' ? (
-              <video
-                key={`${selectedId}:${loadKey}`}
-                src={streamUrl}
-                className="w-full aspect-video rounded-xl border border-slate-700 bg-black"
-                controls
-                autoPlay
-                muted
-                playsInline
-              />
             ) : (
-              <img
-                key={`${selectedId}:${loadKey}`}
-                src={streamUrl}
-                alt="Camera stream"
-                className="w-full aspect-video object-contain rounded-xl border border-slate-700 bg-black"
-              />
+              <>
+                <div className="relative w-full aspect-video rounded-xl border border-slate-700 bg-black overflow-hidden">
+                  {viewerKind === 'video' ? (
+                    <video
+                      ref={mediaRef}
+                      key={`${selectedId}:${loadKey}`}
+                      src={streamUrl}
+                      className="w-full h-full object-contain bg-black"
+                      controls
+                      autoPlay
+                      muted
+                      playsInline
+                      onLoadedData={redrawOverlay}
+                    />
+                  ) : (
+                    <img
+                      ref={mediaRef}
+                      key={`${selectedId}:${loadKey}`}
+                      src={streamUrl}
+                      alt="Camera stream"
+                      className="w-full h-full object-contain bg-black"
+                      onLoad={redrawOverlay}
+                    />
+                  )}
+                  <canvas ref={overlayCanvasRef} className="absolute inset-0 pointer-events-none" />
+                </div>
+                <div className="mt-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div className="text-xs text-slate-500">
+                    {aiError ? `AI overlay: ${aiError}` : `AI overlay: ${aiDetections.length} detections`}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-slate-500">AI filter</span>
+                    <select
+                      value={aiSubject}
+                      onChange={(e) => setAiSubject(e.target.value)}
+                      className="h-9 rounded-md bg-slate-800 border border-slate-700 px-3 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                    >
+                      <option value="all">All</option>
+                      <option value="animal">Animal</option>
+                      <option value="person">Person</option>
+                    </select>
+                  </div>
+                </div>
+              </>
             )}
           </CardContent>
         </Card>

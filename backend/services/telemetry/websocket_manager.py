@@ -35,30 +35,50 @@ class TelemetryWebSocketManager:
     async def connect(self, ws: WebSocket, channels: list[str]) -> None:
         """Accept a WebSocket connection and subscribe to channels."""
         await ws.accept()
+        await self.subscribe(ws, channels)
+        logger.info("WS connected: subscribed to %s", channels)
+
+    async def subscribe(self, ws: WebSocket, channels: list[str]) -> None:
+        """Subscribe an already-connected WebSocket to channels."""
+        if not channels:
+            return
         async with self._lock:
             for channel in channels:
                 self._subscriptions[channel].add(ws)
                 self._ws_channels[ws].add(channel)
-        logger.info(f"WS connected: subscribed to {channels}")
+
+    async def unsubscribe(self, ws: WebSocket, channels: list[str]) -> None:
+        """Unsubscribe a WebSocket from the given channels."""
+        if not channels:
+            return
+        async with self._lock:
+            current = self._ws_channels.get(ws)
+            for channel in channels:
+                self._subscriptions[channel].discard(ws)
+                if current is not None:
+                    current.discard(channel)
+                if not self._subscriptions[channel]:
+                    self._subscriptions.pop(channel, None)
+
+            if current is not None and not current:
+                self._ws_channels.pop(ws, None)
 
     async def disconnect(self, ws: WebSocket) -> None:
         """Remove a WebSocket from all subscriptions."""
         async with self._lock:
-            channels = self._ws_channels.pop(ws, set())
-            for channel in channels:
-                self._subscriptions[channel].discard(ws)
-                if not self._subscriptions[channel]:
-                    del self._subscriptions[channel]
-        logger.info(f"WS disconnected: removed from {len(channels)} channels")
+            channels = list(self._ws_channels.get(ws, set()))
+        await self.unsubscribe(ws, channels)
+        logger.info("WS disconnected: removed from %s channels", len(channels))
 
     async def broadcast_to_channel(self, channel: str, data: dict) -> None:
         """Send data to all WebSocket connections subscribed to a channel."""
-        subscribers = self._subscriptions.get(channel, set()).copy()
+        async with self._lock:
+            subscribers = set(self._subscriptions.get(channel, set()))
         if not subscribers:
             return
 
         message = json.dumps(data)
-        dead_connections = []
+        dead_connections: list[WebSocket] = []
 
         for ws in subscribers:
             try:
@@ -66,7 +86,6 @@ class TelemetryWebSocketManager:
             except Exception:
                 dead_connections.append(ws)
 
-        # Clean up dead connections
         for ws in dead_connections:
             await self.disconnect(ws)
 

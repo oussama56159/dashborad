@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import re
+import uuid
 from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import Integer, cast, delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.shared.config import get_base_settings
 from backend.shared.schemas.auth import Role
 from backend.shared.schemas.vehicle import (
     FleetCreate,
@@ -74,12 +76,38 @@ async def _generate_next_vehicle_serial_number(db: AsyncSession) -> str:
 
 # ── Vehicle CRUD ──
 
+
+def _render_stream_url_template(template: str, *, vehicle_id: UUID, callsign: str, org_id: UUID) -> str:
+    return (
+        template
+        .replace("{vehicle_id}", str(vehicle_id))
+        .replace("{callsign}", callsign)
+        .replace("{org_id}", str(org_id))
+    )
+
+
 async def create_vehicle(db: AsyncSession, org_id: UUID, data: VehicleCreate) -> VehicleResponse:
     serial = (data.serial_number or "").strip() or None
     if serial is None:
         serial = await _generate_next_vehicle_serial_number(db)
 
+    vehicle_id = uuid.uuid4()
+
+    metadata = dict(data.metadata or {})
+    if data.stream_url is not None:
+        if data.stream_url:
+            metadata["stream_url"] = data.stream_url
+        else:
+            metadata.pop("stream_url", None)
+    elif "stream_url" not in metadata:
+        template = get_base_settings().CAMERA_STREAM_URL_TEMPLATE
+        if template:
+            rendered = _render_stream_url_template(template, vehicle_id=vehicle_id, callsign=data.callsign, org_id=org_id).strip()
+            if rendered:
+                metadata["stream_url"] = rendered
+
     vehicle = Vehicle(
+        id=vehicle_id,
         name=data.name,
         callsign=data.callsign,
         type=data.type,
@@ -88,7 +116,7 @@ async def create_vehicle(db: AsyncSession, org_id: UUID, data: VehicleCreate) ->
         firmware=data.firmware,
         serial_number=serial,
         hardware_id=data.hardware_id,
-        metadata_json=data.metadata,
+        metadata_json=metadata or None,
     )
     if data.home_position:
         vehicle.home_lat = data.home_position.lat
@@ -159,13 +187,28 @@ async def update_vehicle(
         raise HTTPException(status_code=404, detail="Vehicle not found")
     await _assert_vehicle_access(db, org_id, vehicle, user)
 
-    for field, value in data.model_dump(exclude_unset=True).items():
+    patch = data.model_dump(exclude_unset=True)
+
+    if "metadata" in patch or "stream_url" in patch:
+        base = patch.get("metadata") if "metadata" in patch else (vehicle.metadata_json or {})
+        metadata = dict(base or {})
+
+        if "stream_url" in patch:
+            stream_url = patch.get("stream_url")
+            if stream_url:
+                metadata["stream_url"] = stream_url
+            else:
+                metadata.pop("stream_url", None)
+
+        vehicle.metadata_json = metadata or None
+
+    for field, value in patch.items():
         if field == "home_position" and value:
             vehicle.home_lat = value["lat"]
             vehicle.home_lng = value["lng"]
             vehicle.home_alt = value.get("alt", 0)
-        elif field == "metadata":
-            vehicle.metadata_json = value
+        elif field in ("metadata", "stream_url"):
+            continue
         elif hasattr(vehicle, field):
             setattr(vehicle, field, value)
 
@@ -382,16 +425,6 @@ async def ensure_vehicle_access(db: AsyncSession, org_id: UUID, vehicle_id: UUID
     await _assert_vehicle_access(db, org_id, vehicle, user)
 
 
-async def ensure_vehicle_access(db: AsyncSession, org_id: UUID, vehicle_id: UUID, user: dict | None) -> None:
-    result = await db.execute(
-        select(Vehicle).where(Vehicle.id == vehicle_id, Vehicle.organization_id == org_id)
-    )
-    vehicle = result.scalar_one_or_none()
-    if not vehicle:
-        raise HTTPException(status_code=404, detail="Vehicle not found")
-    await _assert_vehicle_access(db, org_id, vehicle, user)
-
-
 # ── Helpers ──
 
 def _vehicle_to_response(v: Vehicle) -> VehicleResponse:
@@ -402,10 +435,34 @@ def _vehicle_to_response(v: Vehicle) -> VehicleResponse:
     if v.home_lat is not None and v.home_lng is not None:
         home = GeoPosition(lat=v.home_lat, lng=v.home_lng, alt=v.home_alt or 0)
 
+    stream_url = None
+    if isinstance(v.metadata_json, dict):
+        stream_url = v.metadata_json.get("stream_url")
+
+    # Best-effort default stream URL derived from template when not explicitly set.
+    if not stream_url:
+        try:
+            template = get_base_settings().CAMERA_STREAM_URL_TEMPLATE
+        except Exception:
+            template = None
+        if template:
+            try:
+                rendered = _render_stream_url_template(
+                    str(template),
+                    vehicle_id=v.id,
+                    callsign=str(v.callsign or "").strip(),
+                    org_id=v.organization_id,
+                ).strip()
+                if rendered:
+                    stream_url = rendered
+            except Exception:
+                stream_url = stream_url
+
     return VehicleResponse(
         id=v.id, name=v.name, callsign=v.callsign, type=v.type,
         status=v.status, fleet_id=v.fleet_id, firmware=v.firmware,
         serial_number=v.serial_number, hardware_id=v.hardware_id,
+        stream_url=stream_url,
         home_position=home, position=pos, battery=v.battery,
         gps_fix=v.gps_fix, satellites=v.satellites, mode=v.mode,
         armed=v.armed, uptime=v.uptime, last_seen=v.last_seen,

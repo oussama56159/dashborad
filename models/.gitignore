@@ -1,0 +1,7 @@
+# Keep this folder in git, but ignore large model files
+*.pt
+*.onnx
+*.engine
+*.torchscript
+*.tflite
+*.mlpackage

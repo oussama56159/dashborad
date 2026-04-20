@@ -14,10 +14,11 @@ from uuid import UUID
 from backend.shared.database.mongo import get_mongo_db
 from backend.shared.database.redis import RedisKeys, get_redis
 from backend.shared.database.postgres import get_direct_postgres_session, get_postgres_session
+from backend.shared.config import get_base_settings
 from backend.shared.schemas.telemetry import TelemetryFrame, TelemetrySnapshot
 
 from backend.services.fleet.models import Vehicle
-from backend.shared.schemas.vehicle import VehicleStatus
+from backend.shared.schemas.vehicle import VehicleStatus, VehicleType
 from sqlalchemy import select
 
 from .websocket_manager import ws_manager
@@ -51,7 +52,69 @@ async def _get_vehicle_org_id(vehicle_id: str) -> str | None:
     return None
 
 
-async def process_telemetry(vehicle_id: str, payload: dict) -> None:
+def _default_callsign_from_vehicle_id(vehicle_id: str) -> str:
+    s = (vehicle_id or "").strip()
+    if len(s) >= 8:
+        return s[:8]
+    return s or "vehicle"
+
+
+async def _maybe_auto_register_vehicle(org_id: str, vehicle_id: str, payload: dict | None = None) -> None:
+    """Optionally auto-register vehicles so telemetry shows up without manual provisioning.
+
+    Controlled by BaseServiceSettings.AUTO_REGISTER_VEHICLES.
+    """
+
+    settings = get_base_settings()
+    if not settings.AUTO_REGISTER_VEHICLES:
+        return
+
+    try:
+        vehicle_uuid = UUID(str(vehicle_id))
+        org_uuid = UUID(str(org_id))
+    except Exception:
+        return
+
+    stream_url = None
+    callsign = None
+    if isinstance(payload, dict):
+        raw_stream_url = payload.get("stream_url")
+        if isinstance(raw_stream_url, str) and raw_stream_url.strip():
+            stream_url = raw_stream_url.strip()
+
+        raw_callsign = payload.get("callsign")
+        if isinstance(raw_callsign, str) and raw_callsign.strip():
+            callsign = raw_callsign.strip()[:20]
+
+    if not callsign:
+        callsign = _default_callsign_from_vehicle_id(str(vehicle_id))[:20]
+
+    db = await get_direct_postgres_session()
+    async with db:
+        result = await db.execute(select(Vehicle).where(Vehicle.id == vehicle_uuid))
+        existing = result.scalar_one_or_none()
+        if existing is not None:
+            return
+
+        metadata: dict | None = None
+        if stream_url:
+            metadata = {"stream_url": stream_url}
+
+        vehicle = Vehicle(
+            id=vehicle_uuid,
+            organization_id=org_uuid,
+            name=callsign,
+            callsign=callsign,
+            type=VehicleType.QUADCOPTER,
+            status=VehicleStatus.OFFLINE,
+            metadata_json=metadata,
+            last_seen=datetime.now(timezone.utc),
+        )
+        db.add(vehicle)
+        await db.commit()
+
+
+async def process_telemetry(org_id: str, vehicle_id: str, payload: dict) -> None:
     """
     Main telemetry processing pipeline.
     Called by MQTT client when raw telemetry arrives.
@@ -62,13 +125,15 @@ async def process_telemetry(vehicle_id: str, payload: dict) -> None:
         logger.warning(f"Invalid telemetry frame from {vehicle_id}: {e}")
         return
 
+    await _maybe_auto_register_vehicle(org_id, vehicle_id)
+
     # Pipeline stages run concurrently
     import asyncio
     await asyncio.gather(
-        _sync_vehicle_state_from_frame(vehicle_id, frame),
+        _sync_vehicle_state_from_frame(org_id, vehicle_id, frame),
         _store_in_mongodb(frame),
         _cache_in_redis(frame),
-        _broadcast_via_websocket(vehicle_id, frame),
+        _broadcast_via_websocket(org_id, vehicle_id, frame),
         return_exceptions=True,
     )
 
@@ -114,17 +179,16 @@ async def _cache_in_redis(frame: TelemetryFrame) -> None:
         logger.error(f"Redis cache failed for {frame.vehicle_id}: {e}")
 
 
-async def _broadcast_via_websocket(vehicle_id: str, frame: TelemetryFrame) -> None:
+async def _broadcast_via_websocket(org_id: str, vehicle_id: str, frame: TelemetryFrame) -> None:
     """Push telemetry to connected dashboard WebSocket clients."""
     try:
         data = frame.model_dump(mode="json")
-        org_id = await _get_vehicle_org_id(vehicle_id)
         await ws_manager.broadcast_telemetry(vehicle_id, org_id or "default", data)
     except Exception as e:
         logger.error(f"WebSocket broadcast failed for {vehicle_id}: {e}")
 
 
-async def process_heartbeat(vehicle_id: str, payload: dict) -> None:
+async def process_heartbeat(org_id: str, vehicle_id: str, payload: dict) -> None:
     """Process heartbeat message – update vehicle online status."""
     try:
         heartbeat_connected = bool(payload.get("connected", True))
@@ -141,14 +205,16 @@ async def process_heartbeat(vehicle_id: str, payload: dict) -> None:
         )
 
         if heartbeat_connected:
-            await _sync_vehicle_online_state(vehicle_id)
+            await _sync_vehicle_online_state(org_id, vehicle_id, payload)
     except Exception as e:
         logger.error(f"Heartbeat processing failed for {vehicle_id}: {e}")
 
 
-async def _sync_vehicle_state_from_frame(vehicle_id: str, frame: TelemetryFrame) -> None:
+async def _sync_vehicle_state_from_frame(org_id: str, vehicle_id: str, frame: TelemetryFrame) -> None:
     """Persist live telemetry into the vehicle registry so fleet views stay current."""
     try:
+        await _maybe_auto_register_vehicle(org_id, vehicle_id)
+
         mode = frame.system.mode.upper()
         armed = bool(frame.system.armed)
         alt = frame.altitude if frame.altitude is not None else frame.gps.alt
@@ -177,6 +243,13 @@ async def _sync_vehicle_state_from_frame(vehicle_id: str, frame: TelemetryFrame)
             if not vehicle:
                 return
 
+            # Defensive: ensure the MQTT org scope matches the registry org.
+            try:
+                if str(vehicle.organization_id) != str(UUID(org_id)):
+                    return
+            except Exception:
+                return
+
             vehicle.current_lat = frame.gps.lat
             vehicle.current_lng = frame.gps.lng
             vehicle.current_alt = alt
@@ -192,15 +265,32 @@ async def _sync_vehicle_state_from_frame(vehicle_id: str, frame: TelemetryFrame)
         logger.debug(f"Vehicle registry sync skipped for {vehicle_id}: {e}")
 
 
-async def _sync_vehicle_online_state(vehicle_id: str) -> None:
+async def _sync_vehicle_online_state(org_id: str, vehicle_id: str, payload: dict | None = None) -> None:
     """Mark a vehicle online in Postgres when heartbeat confirms connectivity."""
     try:
+        await _maybe_auto_register_vehicle(org_id, vehicle_id, payload)
+
         db = await get_direct_postgres_session()
         async with db:
             result = await db.execute(select(Vehicle).where(Vehicle.id == UUID(vehicle_id)))
             vehicle = result.scalar_one_or_none()
             if not vehicle:
                 return
+
+            # Defensive: ensure the MQTT org scope matches the registry org.
+            try:
+                if str(vehicle.organization_id) != str(UUID(org_id)):
+                    return
+            except Exception:
+                return
+
+            # Optionally persist a stream URL advertised by the edge-agent.
+            if isinstance(payload, dict):
+                raw_stream_url = payload.get("stream_url")
+                if isinstance(raw_stream_url, str) and raw_stream_url.strip():
+                    meta = dict(vehicle.metadata_json or {})
+                    meta["stream_url"] = raw_stream_url.strip()
+                    vehicle.metadata_json = meta
 
             if vehicle.status == VehicleStatus.OFFLINE:
                 vehicle.status = VehicleStatus.IDLE

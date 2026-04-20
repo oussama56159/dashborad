@@ -14,6 +14,12 @@ from pydantic_settings import BaseSettings
 class BaseServiceSettings(BaseSettings):
     """Base settings shared by all microservices."""
 
+    # ── Camera streaming ──
+    # Template used to auto-populate a per-vehicle camera stream URL.
+    # Supported placeholders: {vehicle_id}, {callsign}, {org_id}
+    # Default assumes each edge-agent advertises MJPEG at :8090/mjpeg on a hostname matching the vehicle callsign.
+    CAMERA_STREAM_URL_TEMPLATE: str | None = Field(default="http://{callsign}.local:8090/mjpeg")
+
     # ── Service identity ──
     SERVICE_NAME: str = "aerocommand"
     SERVICE_VERSION: str = "1.0.0"
@@ -23,6 +29,11 @@ class BaseServiceSettings(BaseSettings):
 
     # ── Dev-only DB bootstrap ──
     AUTO_CREATE_DB: bool = False
+
+    # ── Fleet bootstrap (optional) ──
+    # When enabled, the telemetry pipeline can auto-register unknown vehicles
+    # (by UUID) under the org_id taken from the MQTT topic.
+    AUTO_REGISTER_VEHICLES: bool = False
 
     # ── PostgreSQL ──
     POSTGRES_HOST: str = "localhost"
@@ -51,6 +62,25 @@ class BaseServiceSettings(BaseSettings):
     MONGO_USER: str = "aerocommand"
     MONGO_PASSWORD: str = "aerocommand_secret"
     MONGO_DB: str = "aerocommand_telemetry"
+
+    # ── Vision / Media ──
+    VISION_STORAGE_DIR: str = "backend/data/vision_media"
+    VISION_MODEL_PATH: str | None = None
+    # Optional per-subject model overrides.
+    # - COCO model is recommended for person/animal geofence alerts.
+    # - Fire model is recommended for fire/smoke alerts.
+    VISION_MODEL_PATH_COCO: str | None = None
+    VISION_MODEL_PATH_FIRE: str | None = None
+    VISION_MODEL_DEVICE: str = "cpu"
+    VISION_MODEL_CONFIDENCE: float = Field(default=0.25, ge=0, le=1)
+    VISION_UPLOAD_TOKEN: str | None = None
+
+    # ── Plant.id (external plant health API) ──
+    # Configure via environment variables (do not hardcode API keys).
+    PLANT_ID_API_URL: str | None = None
+    PLANT_ID_API_KEY: str | None = None
+    PLANT_ID_TIMEOUT_S: float = Field(default=20.0, gt=0)
+    PLANT_ID_LANGUAGE: str = "en"
 
     @property
     def mongo_dsn(self) -> str:
@@ -116,6 +146,23 @@ class BaseServiceSettings(BaseSettings):
     @field_validator("SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM_EMAIL", mode="before")
     @classmethod
     def _empty_str_to_none(cls, value):
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator(
+        "VISION_MODEL_PATH",
+        "VISION_MODEL_PATH_COCO",
+        "VISION_MODEL_PATH_FIRE",
+        "VISION_UPLOAD_TOKEN",
+        "PLANT_ID_API_URL",
+        "PLANT_ID_API_KEY",
+        mode="before",
+    )
+    @classmethod
+    def _empty_vision_values_to_none(cls, value):
         if value is None:
             return None
         if isinstance(value, str) and not value.strip():

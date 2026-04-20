@@ -10,9 +10,11 @@ import asyncio
 from datetime import datetime, timezone
 
 from fastapi import APIRouter
+from sqlalchemy import text
 
-from backend.shared.database.redis import get_redis
 from backend.shared.database.mongo import get_mongo_db
+from backend.shared.database.postgres import get_direct_postgres_session
+from backend.shared.database.redis import get_redis
 
 router = APIRouter(prefix="/health")
 
@@ -52,6 +54,15 @@ async def readiness():
         checks["mongodb"] = {"status": "up"}
     except Exception as e:
         checks["mongodb"] = {"status": "down", "error": str(e)}
+
+    # Postgres check
+    try:
+        pg = await get_direct_postgres_session()
+        async with pg as session:
+            await asyncio.wait_for(session.execute(text("SELECT 1")), timeout=2.0)
+        checks["postgres"] = {"status": "up"}
+    except Exception as e:
+        checks["postgres"] = {"status": "down", "error": str(e)}
 
     all_up = all(c["status"] == "up" for c in checks.values())
     status_code = 200 if all_up else 503

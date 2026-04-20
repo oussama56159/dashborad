@@ -2,7 +2,7 @@
 name = "aerocommand-edge-agent"
 version = "0.1.0"
 description = "AeroCommand Raspberry Pi edge agent (MAVLink ↔ MQTT bridge)."
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.13"
 readme = "README.md"
 license = { text = "Proprietary" }
 dependencies = [
@@ -12,6 +12,13 @@ dependencies = [
   "aiomqtt>=2.0",
   "orjson>=3.9",
   "pymavlink>=2.4",
+]
+
+[project.optional-dependencies]
+# Camera MJPEG streaming support (cv2).
+# On Raspberry Pi OS, you may prefer `sudo apt install python3-opencv` instead of pip wheels.
+camera = [
+  "opencv-contrib-python-headless>=4.10",
 ]
 
 [project.scripts]

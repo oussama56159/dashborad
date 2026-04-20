@@ -7,5 +7,6 @@ from .mission_graph import *  # noqa: F403
 from .action_semantics import *  # noqa: F403
 from .command import *  # noqa: F403
 from .alert import *  # noqa: F403
+from .vision import *  # noqa: F403
 
 

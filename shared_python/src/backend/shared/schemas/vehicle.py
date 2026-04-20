@@ -5,7 +5,9 @@ import enum
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, Field, field_validator
 
 __all__ = [
     "VehicleType",
@@ -19,6 +21,31 @@ __all__ = [
     "FleetUpdate",
     "FleetResponse",
 ]
+
+_ALLOWED_STREAM_URL_SCHEMES = {"http", "https", "rtsp", "rtsps"}
+
+
+def _normalize_stream_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+
+    if any(ord(ch) < 0x20 for ch in s):
+        raise ValueError("Invalid stream_url")
+
+    if s.startswith("/"):
+        return s
+
+    parsed = urlparse(s)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in _ALLOWED_STREAM_URL_SCHEMES:
+        raise ValueError("Unsupported stream_url scheme")
+    if not parsed.netloc:
+        raise ValueError("Invalid stream_url")
+
+    return s
 
 
 class VehicleType(str, enum.Enum):
@@ -60,8 +87,18 @@ class VehicleCreate(BaseModel):
     firmware: str | None = None
     serial_number: str | None = None
     hardware_id: str | None = None
+    stream_url: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="Camera stream URL (http(s)/rtsp(s) or a relative path like /api/...)"
+    )
     home_position: GeoPosition | None = None
     metadata: dict | None = None
+
+    @field_validator("stream_url", mode="before")
+    @classmethod
+    def _validate_stream_url(cls, value):
+        return _normalize_stream_url(value)
 
 
 class VehicleUpdate(BaseModel):
@@ -70,8 +107,18 @@ class VehicleUpdate(BaseModel):
     type: VehicleType | None = None
     fleet_id: UUID | None = None
     firmware: str | None = None
+    stream_url: str | None = Field(
+        default=None,
+        max_length=2048,
+        description="Camera stream URL (http(s)/rtsp(s) or a relative path like /api/...)"
+    )
     home_position: GeoPosition | None = None
     metadata: dict | None = None
+
+    @field_validator("stream_url", mode="before")
+    @classmethod
+    def _validate_stream_url(cls, value):
+        return _normalize_stream_url(value)
 
 
 class VehicleResponse(BaseModel):
@@ -84,6 +131,7 @@ class VehicleResponse(BaseModel):
     firmware: str | None
     serial_number: str | None
     hardware_id: str | None
+    stream_url: str | None = None
     home_position: GeoPosition | None
     position: GeoPosition | None
     battery: float | None

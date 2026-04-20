@@ -41,6 +41,7 @@ def mav_cmd_to_waypoint_command(command_id: int) -> "WaypointCommand":
 
 __all__ = [
     "MissionStatus",
+    "GeoPoint",
     "WaypointCommand",
     "WaypointCreate",
     "WaypointResponse",
@@ -83,6 +84,12 @@ class WaypointCommand(str, enum.Enum):
     DO_SET_ROI = "DO_SET_ROI"  # MAV_CMD 201
 
 
+
+class GeoPoint(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
 class WaypointCreate(BaseModel):
     seq: int = Field(ge=0)
     lat: float = Field(ge=-90, le=90)
@@ -106,8 +113,15 @@ class MissionCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     description: str | None = None
     vehicle_id: UUID | None = None
-    type: str = Field(default="waypoint", pattern="^(waypoint|survey|corridor|orbit)$")
+    type: str = Field(
+        default="crop_surveillance",
+        pattern="^(cattle_surveillance|crop_surveillance|farm_surveillance|farm_security)$",
+    )
     waypoints: list[WaypointCreate] = Field(default_factory=list)
+    geofence_polygon: list[GeoPoint] = Field(default_factory=list)
+    terrain_fallback_policy: str | None = None
+    launch_policy: str | None = None
+    grid_config: dict | None = None
     settings: dict | None = None  # speed, altitude defaults, camera settings
 
 
@@ -116,6 +130,10 @@ class MissionUpdate(BaseModel):
     description: str | None = None
     vehicle_id: UUID | None = None
     waypoints: list[WaypointCreate] | None = None
+    geofence_polygon: list[GeoPoint] | None = None
+    terrain_fallback_policy: str | None = None
+    launch_policy: str | None = None
+    grid_config: dict | None = None
     settings: dict | None = None
 
 
@@ -127,6 +145,10 @@ class MissionResponse(BaseModel):
     vehicle_id: UUID | None
     type: str
     waypoints: list[WaypointResponse]
+    geofence_polygon: list[GeoPoint] = Field(default_factory=list)
+    terrain_fallback_policy: str | None = None
+    launch_policy: str | None = None
+    grid_config: dict | None = None
     settings: dict | None
     progress: float = 0
     current_waypoint: int = 0

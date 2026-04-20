@@ -28,6 +28,7 @@ import { useFleetStore } from '@/stores/fleetStore';
 import { useTelemetryStore } from '@/stores/telemetryStore';
 import { missionAPI } from '@/lib/api/endpoints';
 import { MAP_CONFIG } from '@/config/constants';
+import { MISSION_TYPES, formatMissionType, normalizeMissionType } from '@/lib/missionTypes';
 import {
   computeMissionDistanceMeters,
   estimateBatteryThresholdPercent,
@@ -260,10 +261,23 @@ function WaypointRow({ wp, index, onUpdate, onRemove }) {
         <option value="NAV_WAYPOINT">Waypoint</option>
         <option value="NAV_LOITER_TIME">Loiter</option>
         <option value="NAV_RETURN_TO_LAUNCH">RTL</option>
-        <option value="NAV_LAND">Land</option>
+        <option value="NAV_LAND">Land (GPS target)</option>
         <option value="NAV_TAKEOFF">Takeoff</option>
         <option value="DO_SET_CAM_TRIGG_DIST">Camera Trigger</option>
       </select>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="xs"
+          variant={wp.command === 'NAV_LAND' ? 'secondary' : 'ghost'}
+          onClick={() => onUpdate(wp.id, { command: 'NAV_LAND' })}
+        >
+          Set as landing target
+        </Button>
+        {wp.command === 'NAV_LAND' && (
+          <span className="text-[11px] text-cyan-300">This waypoint is used as the GPS landing target.</span>
+        )}
+      </div>
       <button
         onClick={() => onRemove(wp.id)}
         title="Remove waypoint"
@@ -310,6 +324,7 @@ function SelectedWaypointEditor({ wp, index, onUpdate, onRemove }) {
   const [latText, setLatText] = useState(() => (wp?.lat === null || wp?.lat === undefined ? '' : String(wp.lat)));
   const [lngText, setLngText] = useState(() => (wp?.lng === null || wp?.lng === undefined ? '' : String(wp.lng)));
   const [altText, setAltText] = useState(() => (wp?.alt === null || wp?.alt === undefined ? '' : String(wp.alt)));
+  const [param1Text, setParam1Text] = useState(() => (wp?.param1 === null || wp?.param1 === undefined ? '' : String(wp.param1)));
 
   const commitNumber = (raw, fallback) => {
     if (raw === '') return fallback;
@@ -396,11 +411,35 @@ function SelectedWaypointEditor({ wp, index, onUpdate, onRemove }) {
           <option value="NAV_WAYPOINT">Waypoint</option>
           <option value="NAV_LOITER_TIME">Loiter</option>
           <option value="NAV_RETURN_TO_LAUNCH">RTL</option>
-          <option value="NAV_LAND">Land</option>
+          <option value="NAV_LAND">Land (GPS target)</option>
           <option value="NAV_TAKEOFF">Takeoff</option>
           <option value="DO_SET_CAM_TRIGG_DIST">Camera Trigger</option>
         </select>
       </div>
+
+      {(wp.command === 'NAV_WAYPOINT' || wp.command === 'NAV_LOITER_TIME') && (
+        <div>
+          <label className="block text-[11px] text-slate-500 mb-1">
+            {wp.command === 'NAV_LOITER_TIME' ? 'Loiter time (seconds)' : 'Hold time at waypoint (seconds)'}
+          </label>
+          <input
+            type="number"
+            min="0"
+            step="1"
+            className="w-full bg-slate-800 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-200"
+            value={param1Text}
+            onChange={(e) => setParam1Text(e.target.value)}
+            onBlur={() => onUpdate(wp.id, { param1: commitNumber(param1Text, wp.param1) })}
+          />
+          <div className="mt-1 text-[11px] text-slate-500">0 = no hold</div>
+        </div>
+      )}
+
+      {wp.command === 'NAV_LAND' && (
+        <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/10 px-3 py-2 text-[11px] text-cyan-200">
+          This waypoint will be uploaded as a GPS landing target.
+        </div>
+      )}
     </div>
   );
 }
@@ -439,7 +478,7 @@ export default function MissionPlannerPage() {
 
   const [missionName, setMissionName] = useState('');
   const [assignVehicleIds, setAssignVehicleIds] = useState([]);
-  const [missionType, setMissionType] = useState('survey');
+  const [missionType, setMissionType] = useState('farm_surveillance');
   const [searchQuery, setSearchQuery] = useState('');
   const [vehicleFilter, setVehicleFilter] = useState('');
   const [fleetFilter, setFleetFilter] = useState('');
@@ -580,14 +619,14 @@ export default function MissionPlannerPage() {
   const openCreateModal = () => {
     setEditingMission(null);
     setMissionName('');
-    setMissionType('survey');
+    setMissionType('farm_surveillance');
     setShowNewMission(true);
   };
 
   const openEditModal = (mission) => {
     setEditingMission(mission);
     setMissionName(mission.name || '');
-    setMissionType(mission.type || 'survey');
+    setMissionType(normalizeMissionType(mission.type));
     setShowEditMission(true);
   };
 
@@ -738,7 +777,7 @@ export default function MissionPlannerPage() {
   const handleDuplicateMission = async (mission) => {
     const payload = {
       name: `${mission.name} Copy`,
-      type: mission.type || 'survey',
+      type: normalizeMissionType(mission.type),
       waypoints: mission.waypoints || [],
       geofence_polygon: mission.geofence_polygon || mission.geofence || geofencePoints,
       terrain_fallback_policy: mission.terrain_fallback_policy || terrainFallbackPolicy,
@@ -1029,7 +1068,7 @@ export default function MissionPlannerPage() {
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <p className="text-sm font-medium text-slate-200">{m.name}</p>
-                        <p className="text-xs text-slate-500">{m.waypoints?.length || 0} waypoints • {m.type}</p>
+                        <p className="text-xs text-slate-500">{m.waypoints?.length || 0} waypoints • {formatMissionType(m.type)}</p>
                       </div>
                       <Badge color={m.status === 'in_progress' ? 'blue' : m.status === 'completed' ? 'green' : 'gray'}>{m.status}</Badge>
                     </div>
@@ -1624,10 +1663,9 @@ export default function MissionPlannerPage() {
           <div>
             <label className="block text-sm font-medium text-slate-300 mb-1.5">Mission Type</label>
             <select className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2.5 text-sm text-slate-300" value={missionType} onChange={(e) => setMissionType(e.target.value)}>
-              <option value="waypoint">Waypoint</option>
-              <option value="survey">Survey</option>
-              <option value="corridor">Corridor</option>
-              <option value="orbit">Orbit</option>
+              {MISSION_TYPES.map((item) => (
+                <option key={item.value} value={item.value}>{item.label}</option>
+              ))}
             </select>
           </div>
         </div>
@@ -1650,10 +1688,9 @@ export default function MissionPlannerPage() {
           <div>
             <label className="block text-sm font-medium text-slate-300 mb-1.5">Mission Type</label>
             <select className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-2.5 text-sm text-slate-300" value={missionType} onChange={(e) => setMissionType(e.target.value)}>
-              <option value="waypoint">Waypoint</option>
-              <option value="survey">Survey</option>
-              <option value="corridor">Corridor</option>
-              <option value="orbit">Orbit</option>
+              {MISSION_TYPES.map((item) => (
+                <option key={item.value} value={item.value}>{item.label}</option>
+              ))}
             </select>
           </div>
           {editingMission && (

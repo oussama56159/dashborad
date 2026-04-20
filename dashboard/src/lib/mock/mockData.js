@@ -170,7 +170,7 @@ export const mockFleets = [
 ];
 
 export const mockMissions = [
-  { id: 'm1', name: 'Perimeter Survey Alpha', status: 'in_progress', vehicle_id: 'v1', type: 'survey', progress: 67,
+  { id: 'm1', name: 'Perimeter Survey Alpha', status: 'in_progress', vehicle_id: 'v1', type: 'farm_surveillance', progress: 67,
     waypoints: [
       { id: 'w1', seq: 0, lat: 36.8065, lng: 10.1815, alt: 120, type: 'waypoint', command: 'NAV_WAYPOINT' },
       { id: 'w2', seq: 1, lat: 36.8100, lng: 10.1850, alt: 120, type: 'waypoint', command: 'NAV_WAYPOINT' },
@@ -178,12 +178,12 @@ export const mockMissions = [
       { id: 'w4', seq: 3, lat: 36.8100, lng: 10.1750, alt: 100, type: 'waypoint', command: 'NAV_WAYPOINT' },
       { id: 'w5', seq: 4, lat: 36.8065, lng: 10.1815, alt: 50, type: 'rtl', command: 'NAV_RETURN_TO_LAUNCH' },
     ], createdAt: '2026-02-07T08:30:00Z' },
-  { id: 'm2', name: 'Sector 7 Mapping', status: 'planned', vehicle_id: null, type: 'mapping', progress: 0,
+  { id: 'm2', name: 'Sector 7 Mapping', status: 'planned', vehicle_id: null, type: 'crop_surveillance', progress: 0,
     waypoints: [
       { id: 'w6', seq: 0, lat: 36.7950, lng: 10.1900, alt: 150, type: 'waypoint', command: 'NAV_WAYPOINT' },
       { id: 'w7', seq: 1, lat: 36.8000, lng: 10.2000, alt: 150, type: 'waypoint', command: 'NAV_WAYPOINT' },
     ], createdAt: '2026-02-06T14:00:00Z' },
-  { id: 'm3', name: 'Coastal Patrol', status: 'completed', vehicle_id: 'v3', type: 'patrol', progress: 100,
+  { id: 'm3', name: 'Coastal Patrol', status: 'completed', vehicle_id: 'v3', type: 'farm_security', progress: 100,
     waypoints: [], createdAt: '2026-02-05T06:00:00Z' },
 ];
 

@@ -66,6 +66,18 @@ export const alertAPI = {
   getStats: () => apiClient.get('/alerts/stats'),
 };
 
+// ─── Vision / Media Endpoints ───
+export const visionAPI = {
+  list: (params) => apiClient.get('/vision/media', { params }),
+  get: (id) => apiClient.get(`/vision/media/${id}`),
+  upload: (formData) => apiClient.post('/vision/uploads', formData),
+  update: (id, data) => apiClient.patch(`/vision/media/${id}`, data),
+  delete: (id) => apiClient.delete(`/vision/media/${id}`),
+  analyze: (data) => apiClient.post('/vision/media/analyze', data),
+  fetchFile: (id) => apiClient.get(`/vision/media/${id}/file`, { responseType: 'blob' }),
+  liveDetections: (vehicleId, params) => apiClient.get(`/vision/live/${vehicleId}`, { params }),
+};
+
 // ─── Analytics Endpoints ───
 export const analyticsAPI = {
   fleetStats: (params) => apiClient.get('/analytics/fleet', { params }),

@@ -99,10 +99,13 @@ export const useTelemetryStore = create((set, get) => ({
   },
 
   addAlert: (alert) => {
-    set((state) => ({
-      alerts: [{ ...alert, id: alert.id || crypto.randomUUID(), receivedAt: Date.now() }, ...state.alerts].slice(0, 500),
-      unreadAlertCount: state.unreadAlertCount + 1,
-    }));
+    set((state) => {
+      const timestamp = alert?.timestamp ?? alert?.created_at ?? new Date().toISOString();
+      return {
+        alerts: [{ ...alert, timestamp, id: alert.id || crypto.randomUUID(), receivedAt: Date.now() }, ...state.alerts].slice(0, 500),
+        unreadAlertCount: state.unreadAlertCount + 1,
+      };
+    });
   },
 
   acknowledgeAlert: (alertId) => {

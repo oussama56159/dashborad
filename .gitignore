@@ -4,6 +4,7 @@
 __pycache__/
 *.pyc
 .venv/
+*.egg-info/
 
 # Node
 node_modules/
@@ -15,3 +16,6 @@ Thumbs.db
 
 # Local scratch files
 appicon.png
+
+# Local Docker config (workaround for Windows ACL issues on ~/.docker)
+.docker-agent/

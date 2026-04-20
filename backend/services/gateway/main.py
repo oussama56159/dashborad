@@ -19,18 +19,18 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from backend.shared.config import get_base_settings
-from backend.shared.database import init_postgres, init_redis, close_redis
-from backend.shared.database.postgres import ensure_schema
-from backend.shared.database.postgres import get_postgres_session
-from backend.shared.database.mongo import init_mongo, close_mongo
+from ...shared.config import get_base_settings
+from ...shared.database import init_postgres, init_redis, close_redis
+from ...shared.database.postgres import ensure_schema
+from ...shared.database.postgres import get_postgres_session
+from ...shared.database.mongo import init_mongo, close_mongo
 
-from backend.services.mission.mqtt_listener import start_mission_status_listener
-from backend.services.telemetry.mqtt_listener import start_telemetry_listener
-from backend.services.command.mqtt_listener import start_command_ack_listener
-from backend.services.alert.mqtt_listener import start_alert_listener
-from backend.services.auth.seed import ensure_auth_runtime_schema, ensure_owner_account
-from backend.shared.mqtt_runtime import close_mqtt
+from ..mission.mqtt_listener import start_mission_status_listener
+from ..telemetry.mqtt_listener import start_telemetry_listener
+from ..command.mqtt_listener import start_command_ack_listener
+from ..alert.mqtt_listener import start_alert_listener
+from ..auth.seed import ensure_auth_runtime_schema, ensure_owner_account
+from ...shared.mqtt_runtime import close_mqtt
 
 from .middleware.rate_limiter import RateLimiterMiddleware
 from .middleware.auth import JWTAuthMiddleware
@@ -59,6 +59,12 @@ async def lifespan(app: FastAPI):
     alert_task = asyncio.create_task(start_alert_listener())
 
     yield
+    try:
+        from ..vision.service import shutdown_live_processors
+
+        shutdown_live_processors()
+    except Exception:
+        pass
     for task in (mission_task, telemetry_task, command_task, alert_task):
         task.cancel()
     await close_mqtt()

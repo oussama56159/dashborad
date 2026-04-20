@@ -36,6 +36,14 @@ async def init_mongo() -> None:
     await audit_log.create_index([("user_id", 1), ("timestamp", -1)])
     await audit_log.create_index([("timestamp", 1)], expireAfterSeconds=90 * 24 * 3600)  # 90-day TTL
 
+    # Vision media collection
+    vision_media = _db["vision_media"]
+    await vision_media.create_index([("organization_id", 1), ("created_at", -1)])
+    await vision_media.create_index([("organization_id", 1), ("category", 1), ("created_at", -1)])
+    await vision_media.create_index([("organization_id", 1), ("analysis_status", 1), ("created_at", -1)])
+    await vision_media.create_index([("mission_id", 1), ("created_at", -1)])
+    await vision_media.create_index([("deleted_at", 1)], expireAfterSeconds=180 * 24 * 3600)
+
 
 def get_mongo_db() -> AsyncIOMotorDatabase:
     """FastAPI dependency – returns the Motor database handle."""

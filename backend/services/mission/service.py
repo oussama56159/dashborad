@@ -77,13 +77,28 @@ async def _ensure_mission_download_listener() -> None:
 async def create_mission(
     db: AsyncSession, org_id: UUID, data: MissionCreate, *, user: dict | None = None
 ) -> MissionResponse:
+    settings: dict | None
+    if data.settings and isinstance(data.settings, dict):
+        settings = dict(data.settings)
+    else:
+        settings = {}
+
+    if data.geofence_polygon:
+        settings["geofence_polygon"] = [p.model_dump(mode="json") for p in data.geofence_polygon]
+    if data.terrain_fallback_policy is not None:
+        settings["terrain_fallback_policy"] = data.terrain_fallback_policy
+    if data.launch_policy is not None:
+        settings["launch_policy"] = data.launch_policy
+    if data.grid_config is not None:
+        settings["grid_config"] = data.grid_config
+
     mission = Mission(
         name=data.name,
         description=data.description,
         type=data.type,
         vehicle_id=data.vehicle_id,
         organization_id=org_id,
-        settings=data.settings,
+        settings=settings or None,
         total_distance=_calculate_distance(data.waypoints) if data.waypoints else None,
     )
     db.add(mission)
@@ -174,7 +189,12 @@ async def update_mission(
     if mission.status not in (MissionStatus.DRAFT, MissionStatus.READY):
         raise HTTPException(status_code=400, detail="Cannot edit active mission")
 
-    for field, value in data.model_dump(exclude_unset=True).items():
+    patch = data.model_dump(exclude_unset=True)
+    settings_patch_fields = {"geofence_polygon", "terrain_fallback_policy", "launch_policy", "grid_config", "settings"}
+
+    settings = dict(mission.settings or {})
+
+    for field, value in patch.items():
         if field == "waypoints" and value is not None:
             # Replace all waypoints
             for wp in mission.waypoints:
@@ -187,8 +207,26 @@ async def update_mission(
                     param3=wp_data.param3, param4=wp_data.param4,
                 )
                 db.add(wp)
+        elif field in settings_patch_fields:
+            if field == "settings":
+                if value is None:
+                    settings = {}
+                elif isinstance(value, dict):
+                    settings = dict(value)
+            elif field == "geofence_polygon":
+                if value is None:
+                    settings.pop("geofence_polygon", None)
+                else:
+                    settings["geofence_polygon"] = value
+            else:
+                if value is None:
+                    settings.pop(field, None)
+                else:
+                    settings[field] = value
         elif hasattr(mission, field):
             setattr(mission, field, value)
+
+    mission.settings = settings or None
 
     await db.flush()
     return await _get_mission_response(db, mission_id, org_id)
@@ -356,6 +394,22 @@ async def update_mission_status(
 
     await db.flush()
     await _emit_assignment_updates(org_id, [assignment])
+
+    # Kick off/stop server-side vision monitoring for mission types that rely on AI alerts.
+    # This is MVP/best-effort (in-process task) and may be replaced by a proper worker later.
+    try:
+        from backend.services.vision.service import (
+            ensure_vehicle_mission_vision_monitor,
+            stop_vehicle_mission_vision_monitor,
+        )
+
+        if data.status in {MissionStatus.IN_PROGRESS, MissionStatus.PAUSED}:
+            await ensure_vehicle_mission_vision_monitor(org_id, data.vehicle_id)
+        elif data.status in {MissionStatus.COMPLETED, MissionStatus.ABORTED, MissionStatus.FAILED}:
+            await stop_vehicle_mission_vision_monitor(org_id, data.vehicle_id)
+    except Exception:
+        logger.debug("Mission vision monitor hook failed", exc_info=True)
+
     return MissionAssignmentResponse(
         mission_id=assignment.mission_id,
         vehicle_id=assignment.vehicle_id,
@@ -639,6 +693,8 @@ async def _get_mission_response(db: AsyncSession, mission_id: UUID, org_id: UUID
 
 
 def _mission_to_response(m: Mission) -> MissionResponse:
+    settings = m.settings or {}
+    geofence_polygon = settings.get("geofence_polygon") or settings.get("geofence") or []
     assignments = [
         MissionAssignmentResponse(
             mission_id=a.mission_id,
@@ -655,7 +711,12 @@ def _mission_to_response(m: Mission) -> MissionResponse:
     ]
     return MissionResponse(
         id=m.id, name=m.name, description=m.description, status=m.status,
-        vehicle_id=m.vehicle_id, type=m.type, settings=m.settings,
+        vehicle_id=m.vehicle_id, type=m.type,
+        geofence_polygon=geofence_polygon,
+        terrain_fallback_policy=settings.get("terrain_fallback_policy"),
+        launch_policy=settings.get("launch_policy"),
+        grid_config=settings.get("grid_config"),
+        settings=m.settings,
         progress=m.progress, current_waypoint=m.current_waypoint,
         total_distance=m.total_distance, estimated_duration=m.estimated_duration,
         started_at=m.started_at, completed_at=m.completed_at,

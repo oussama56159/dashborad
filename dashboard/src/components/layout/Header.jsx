@@ -1,4 +1,5 @@
 import { Bell, Menu, Search, LogOut, Wifi, WifiOff, Moon, Sun } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { useUIStore } from '@/stores/uiStore';
 import { useAuthStore } from '@/stores/authStore';
 import { useTelemetryStore } from '@/stores/telemetryStore';
@@ -10,12 +11,11 @@ import { systemAPI } from '@/lib/api/endpoints';
 const MOCK_MODE_KEY = 'aero_mock_mode';
 
 export default function Header() {
+  const navigate = useNavigate();
   const toggleMobile = useUIStore((s) => s.toggleMobileSidebar);
   const logout = useAuthStore((s) => s.logout);
   const user = useAuthStore((s) => s.user);
   const unreadAlerts = useTelemetryStore((s) => s.unreadAlertCount);
-  const alerts = useTelemetryStore((s) => s.alerts);
-  const [showAlerts, setShowAlerts] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [darkThemeEnabled, setDarkThemeEnabled] = useState(() => {
     const stored = getStoredTheme();
@@ -28,12 +28,10 @@ export default function Header() {
     return import.meta.env.VITE_MOCK_MODE === 'true';
   });
   const [backendHealth, setBackendHealth] = useState({ state: 'checking', checks: {} });
-  const alertRef = useRef(null);
   const profileRef = useRef(null);
 
   useEffect(() => {
     const handleClick = (e) => {
-      if (alertRef.current && !alertRef.current.contains(e.target)) setShowAlerts(false);
       if (profileRef.current && !profileRef.current.contains(e.target)) setShowProfile(false);
     };
     document.addEventListener('mousedown', handleClick);
@@ -124,8 +122,12 @@ export default function Header() {
         </button>
 
         {/* Alerts Bell */}
-        <div ref={alertRef} className="relative">
-          <button onClick={() => setShowAlerts(!showAlerts)} className="relative p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors">
+        <div className="relative">
+          <button
+            onClick={() => navigate('/app/alerts')}
+            className="relative p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            aria-label="Open alerts"
+          >
             <Bell className="w-5 h-5" />
             {unreadAlerts > 0 && (
               <span className="absolute -top-0.5 -right-0.5 w-5 h-5 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center">
@@ -133,25 +135,6 @@ export default function Header() {
               </span>
             )}
           </button>
-          {showAlerts && (
-            <div className="absolute right-0 top-full mt-2 w-80 max-h-96 bg-slate-800 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
-              <div className="p-3 border-b border-slate-700 flex items-center justify-between">
-                <h4 className="text-sm font-semibold text-slate-200">Notifications</h4>
-                <Badge color="red">{unreadAlerts} new</Badge>
-              </div>
-              <div className="overflow-y-auto max-h-72">
-                {alerts.slice(0, 10).map((a) => (
-                  <div key={a.id} className="px-3 py-2.5 border-b border-slate-700/50 hover:bg-slate-700/30">
-                    <p className="text-sm text-slate-300">{a.message}</p>
-                    <p className="text-xs text-slate-500 mt-1">{a.severity}</p>
-                  </div>
-                ))}
-                {alerts.length === 0 && (
-                  <div className="p-6 text-center text-sm text-slate-500">No notifications</div>
-                )}
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Profile */}
